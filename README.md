@@ -2,6 +2,8 @@
 
 [日本語](#日本語) · [English](#english) · v1.2 · Windows
 
+[解析結果](#解析結果) · [Reverse engineering](#reverse-engineering)
+
 ## 日本語
 
 Bigme B251 でスクロールやポインターの移動中は **Video**、画面が静止したら **Image** に自動で切り替える非公式の Windows アプリです。USB 経由でモード変更命令を送ります。ファームウェアの書き換えは行いません。
@@ -35,6 +37,74 @@ Bigme B251 でスクロールやポインターの移動中は **Video**、画�
 
 画面のサンプルはメモリ内で比較し、保存・外部送信しません。言語設定は `%LOCALAPPDATA%\B251AutoRefresh\language.txt` に保存します。
 
+## 解析結果
+
+**Image モードへの切替と全画面リフレッシュは別の操作です。** PC からモードを指定する USB 命令は確認できました。全画面更新だけを行う USB または DDC/CI 命令は未確認です。
+
+### 推定ハードウェア構成
+
+BIGME MONITOR TOOLS V1.1.3 の同梱データと、B251 1台の Windows 上の認識情報を照合しました。図は推定した役割とデータの流れを示します。基板配線や実機のファームウェア版は未確認です。
+
+```text
+PC ── HDMI / DP ──► R2 ──► F1 ──► E Ink
+PC ── DDC/CI ────► R2     ▲
+PC ── USB ───────► S4 ────┘
+Keys / IR ───────► S4 ◄──► R2
+```
+
+| 区分 | 手掛かり | 推定される役割 |
+| --- | --- | --- |
+| R2 | RL6193 Project M1.3、8051系の命令列 | 映像入力、OSD、DDC/CI |
+| S4 | USB MONITOR M1.1.1、純正ツールでは STM32 と表記 | USB 通信、本体キー、赤外線受信、内部命令の中継。正確な MCU 型番は未確認 |
+| F1 | Lattice LFE5UM-85F-8CABGA381、設計名 xrz_e163_xrz_monitor.ncd | 映像処理と電子ペーパーの駆動制御 |
+| W3 | EC253TT1C1、25C を含む AWF データ | パネル駆動波形。独立したチップを表すものではありません |
+
+### DDC/CI の調査
+
+実機の DS-DP（RTK01BF）は MCCS 2.2 を報告しました。PowerDisplay の応答と R2 内の対応機能文字列は一致しました。対応一覧は機能の申告であり、各コードの動作を実測したものではありません。
+
+| VCP (hex) | 実機が申告した機能（抜粋） |
+| --- | --- |
+| `10 / 12` | 輝度 / コントラスト |
+| `14 / 60` | 色温度 / 入力切替 |
+| `87 / CA / CC` | シャープネス / OSD 制御 / 言語 |
+| `D6` | 電源。01 オン、04 DPM オフ、05 ハードオフ |
+| `FD / FF` | メーカー独自。通常の Get / Set に専用分岐なし |
+
+| VCP (hex) | 推定キー（非公開） | R2 offset | 0xE64E |
+| --- | --- | --- | --- |
+| `E4` | MENU | `0xa462b` | 0 |
+| `E5` | RIGHT | `0xa4636` | 1 |
+| `E6` | LEFT | `0xa4642` | 2 |
+| `E7` | EXIT | `0xa464e` | 3 |
+
+**非公開キーの推定根拠**　R2 の Set VCP 処理は下位バイトが 1 の場合、内部変数 `0xE64E` に 0～3 を格納します。本体キー処理の同じ変数への書き込みと S4 のキー名から対応を推定しました。実機では未送信です。OSD の状態で動作が変わる可能性があります。
+
+R2 のファイル先頭からのオフセットと分岐一覧（16進数）。分岐数には共通処理や何もせず戻る項目も含みます。
+
+```text
+Set VCP @ 0xA40A4 (29)
+02 04 05 06 08 0C 0E 10 12 14 16 18 1A 20 30 52 60 62 6C 6E 70 87 CA CC D6 E4 E5 E6 E7
+Get VCP @ 0xA6170 (35)
+02 04 05 06 08 0B 0C 10 12 14 16 18 1A 1E 20 30 52 60 62 6C 6E 70 7E 87 AC AE B2 B6 C6 C8 C9 CA CC D6 DF
+Key masks @ 0x4C854 (11)
+02 04 08 10 82 88 8C 93 97 98 9C
+```
+
+### USB と本体の全画面更新
+
+調査機の USB 名は MEGAHUNT VCPHID、VID/PID は `0483:5750`。仮想 COM 番号は環境によって変わります。純正ツールの送信処理は 115200 bps、8N1 です。最後のバイトは第3～5バイトの XOR です。
+
+| Mode | USB TX (hex) |
+| --- | --- |
+| Image | `A0 B0 A2 02 02 A2` |
+| Video | `A0 B0 A2 02 03 A3` |
+| Video + Anti-Shake | `A0 B0 A2 02 83 23` |
+
+S4 の本体更新キーと音声の `action:fullBrush` は、内部で `C0 E0 01 05 04` を組み立てます。**これは機器内部のデータです。COM ポートに直接送らないでください。** USB の `0xA6` 処理は更新前にフラッシュの消去・書き込みを伴うとみられるため、定期更新には使用しません。
+
+赤外線の受信処理には15種類のコードがあります。例として `0x98`、`0x93`、`0x82` の内部名はそれぞれ IR_FNTDOWN、IR_FNTONOFF、IR_FNTUP です。実際のリモコンの更新ボタンとの対応は未測定です。これらは VCP コードとは別です。
+
 ## English
 
 An unofficial Windows utility for the Bigme B251. It requests **Video** mode while you scroll or move the pointer and **Image** mode when the display settles. It sends mode commands over USB without flashing firmware.
@@ -67,3 +137,71 @@ The build runs offline tests for screen changes, pointer movement, idle timing a
 **Limitations** — Sent means the PC wrote the command. The app does not verify that the monitor accepted it or redrew the entire static image. If the port is missing, reconnect with a USB data cable and restart the app. Restart after changing the display layout as well.
 
 Screen samples are compared in memory and never saved or uploaded. The language preference is stored in `%LOCALAPPDATA%\B251AutoRefresh\language.txt`.
+
+## Reverse engineering
+
+**Selecting Image mode and triggering a full panel refresh are separate operations.** The USB mode commands are known. We have not confirmed a USB or DDC/CI command that performs only a full refresh.
+
+### Inferred hardware layout
+
+This model combines data embedded in BIGME MONITOR TOOLS V1.1.3 with Windows observations from one B251. The arrows show inferred data flow. Board wiring and installed firmware revisions remain unverified.
+
+```text
+PC ── HDMI / DP ──► R2 ──► F1 ──► E Ink
+PC ── DDC/CI ────► R2     ▲
+PC ── USB ───────► S4 ────┘
+Keys / IR ───────► S4 ◄──► R2
+```
+
+| Component | Evidence | Likely role |
+| --- | --- | --- |
+| R2 | RL6193 Project M1.3, 8051-family instructions | Video input, OSD and DDC/CI |
+| S4 | USB MONITOR M1.1.1, labeled STM32 by the utility | USB, physical keys, infrared reception and internal command routing. Exact MCU unknown |
+| F1 | Lattice LFE5UM-85F-8CABGA381, xrz_e163_xrz_monitor.ncd | Image processing and e-paper drive control |
+| W3 | AWF data labeled EC253TT1C1 and 25C | Panel waveform data, not a separate chip |
+
+### DDC/CI findings
+
+The tested DS-DP display (RTK01BF) reported MCCS 2.2. Its PowerDisplay capability string matched the one in R2. Advertised features have not all been tested.
+
+| VCP (hex) | Selected advertised features |
+| --- | --- |
+| `10 / 12` | Brightness / contrast |
+| `14 / 60` | Color preset / input source |
+| `87 / CA / CC` | Sharpness / OSD control / language |
+| `D6` | Power. 01 on, 04 DPM off, 05 hard off |
+| `FD / FF` | Vendor-specific. No dedicated cases in the normal Get / Set tables |
+
+| VCP (hex) | Inferred key (unadvertised) | R2 offset | 0xE64E |
+| --- | --- | --- | --- |
+| `E4` | MENU | `0xa462b` | 0 |
+| `E5` | RIGHT | `0xa4636` | 1 |
+| `E6` | LEFT | `0xa4642` | 2 |
+| `E7` | EXIT | `0xa464e` | 3 |
+
+**How the key mappings were inferred** — When the low byte equals 1, the four R2 Set VCP handlers store values 0 through 3 in `0xE64E`. The physical key handlers write the same values. S4 key labels suggest the mappings above. These writes have not been tested on hardware and behavior may depend on OSD state.
+
+R2 file offsets and dispatch entries in hex. Counts include shared handlers and no-op cases.
+
+```text
+Set VCP @ 0xA40A4 (29)
+02 04 05 06 08 0C 0E 10 12 14 16 18 1A 20 30 52 60 62 6C 6E 70 87 CA CC D6 E4 E5 E6 E7
+Get VCP @ 0xA6170 (35)
+02 04 05 06 08 0B 0C 10 12 14 16 18 1A 1E 20 30 52 60 62 6C 6E 70 7E 87 AC AE B2 B6 C6 C8 C9 CA CC D6 DF
+Key masks @ 0x4C854 (11)
+02 04 08 10 82 88 8C 93 97 98 9C
+```
+
+### USB and panel refresh
+
+The tested device reports MEGAHUNT VCPHID, VID/PID `0483:5750`. Windows assigns the COM number. The vendor utility uses 115200 bps, 8N1. The last byte is the XOR of bytes 3 through 5, counting from 1.
+
+| Mode | USB TX (hex) |
+| --- | --- |
+| Image | `A0 B0 A2 02 02 A2` |
+| Video | `A0 B0 A2 02 03 A3` |
+| Video + Anti-Shake | `A0 B0 A2 02 83 23` |
+
+The S4 refresh button and voice `action:fullBrush` paths construct `C0 E0 01 05 04` internally. **Do not send this internal frame directly to the COM port.** The USB `0xA6` handler appears to erase and rewrite flash before refreshing, so it is unsuitable for recurring refreshes.
+
+The IR decoder recognizes 15 codes. For example, it labels `0x98`, `0x93` and `0x82` as IR_FNTDOWN, IR_FNTONOFF and IR_FNTUP. The physical remote's refresh key has not been measured. IR codes and VCP codes are separate.
