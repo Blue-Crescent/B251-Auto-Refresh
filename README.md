@@ -1,12 +1,16 @@
-﻿# B251 Auto Refresh
+# B251 Auto Refresh
 
-[日本語](#日本語) · [English](#english) · v1.2 · Windows
+[日本語](#日本語) · [English](#english) · v1.6.1 · Windows
 
 [解析結果](#解析結果) · [Reverse engineering](#reverse-engineering)
 
 ## 日本語
 
 Bigme B251 でスクロールやポインターの移動中は **Video**、画面が静止したら **Image** に自動で切り替える非公式の Windows アプリです。USB 経由でモード変更命令を送ります。ファームウェアの書き換えは行いません。
+
+### 実行ファイルで起動
+
+[B251.exe v1.6.1 をダウンロード](https://github.com/Blue-Crescent/B251-Auto-Refresh/raw/refs/heads/main/dist/B251.exe)し、純正ツールと旧版を終了してから起動します。対象画面と USB ポートが各1つなら、起動時に自動切替を開始します。送信せずに開くには PowerShell で `.\B251.exe --manual` を実行してください。下記のビルドは任意です。
 
 ### ビルドと起動
 
@@ -21,17 +25,31 @@ Bigme B251 でスクロールやポインターの移動中は **Video**、画�
 
 ### 使い方
 
-1. B251 の映像入力と USB データ接続を確認し、Bigme の純正ツールを終了します。
-2. 「言語 / Language」で日本語または English を選びます。選択は次回起動時に復元されます。
-3. 対象画面を確認します。DS-DP と表示される場合があります。複数の画面がある場合は解像度と位置も確認してください。
-4. 「判定テスト」を押し、対象画面上でマウスを動かしてから止めます。USB に送信せず、表示が Video から Image に戻ることを確認できます。
-5. 「停止」を押し、B251 の USB 制御ポートを確認して「自動切替を開始」を押します。最小化しても動作します。停止後は最後のモードを維持します。
+1. B251 の映像と USB データケーブルを接続し、純正ツールを終了してからアプリを開きます。
+2. 対象画面（DS-DP）と対応する USB ポートが各1つなら、起動時に自動切替が始まります。特定できない場合は接続を確認し、画面とポートを選んで「自動切替を開始」を押します。
+3. 「停止」で切替を止めると最後のモードを維持します。トレイからの復元では停止状態を維持し、完全終了後の次回起動では再び自動で開始します。
+4. 起動時に送信せずに試すには、PowerShell から `.\B251.exe --manual` で開き、「判定テスト」を押します。対象画面でポインターを動かして止め、Video から Image に戻ることを確認してください。
+5. 「言語 / Language」で日本語または English を選べます。選択は次回起動時に復元されます。
 
 | 設定 | 初期値 | 調整方法 |
 | --- | --- | --- |
 | 静止時間 | 800 ms | 短い停止で頻繁に切り替わる場合は長くします。 |
 | 変化点数 | 18 | 320 × 180 に縮小した画面で変化を数えます。小さな動きを拾うには値を下げます。ポインター移動は別に判定します。 |
 | Anti-Shake | オフ | 対応機でのみ Video の手ぶれ抑制オプションを使います。 |
+
+### タスクトレイに常駐
+
+最小化、×、Alt+F4 でタスクトレイに格納します。実行中の自動切替は継続します。待機中は自動的に開始しません。水色のモニターアイコンが見当たらない場合は、タスクバーの「隠れているインジケーター」を開いてください。
+
+- アイコンにマウスを合わせると現在の状態を確認できます。
+- ダブルクリック、または右クリック →「開く」で画面を戻します。
+- 完全に終了するには右クリック →「終了」を選びます。再ビルド前にもこの操作が必要です。
+
+### アプリ終了時の電源オフ（テスト版）
+
+DS-DP を選択して「トレイの『終了』で B251 をオフにする」をオンにします。v1.5 の電源設定を引き継ぎます。最小化または × で格納し、トレイアイコンを右クリックして「終了」を選ぶと、対応画面を一意に特定できた場合に限り DDC/CI で VCP 0xD6 に 0x04 を一度送ります。自動切替の停止中や判定テスト中も有効です。
+
+この版では Windows の終了・再起動通知では送信しません。試行記録は `%LOCALAPPDATA%\B251AutoRefresh\language.shutdown.log` に追記します。API の成功は画面の消灯確認を意味しません。
 
 **制限事項**　「送信済み」は PC 側での送信完了を示します。モニター側の応答や静止画の全面再描画は確認しません。USB ポートが表示されない場合は、データ通信対応のケーブルで接続し直し、アプリを再起動してください。画面構成を変更した場合も再起動が必要です。
 
@@ -109,6 +127,10 @@ S4 の本体更新キーと音声の `action:fullBrush` は、内部で `C0 E0 0
 
 An unofficial Windows utility for the Bigme B251. It requests **Video** mode while you scroll or move the pointer and **Image** mode when the display settles. It sends mode commands over USB without flashing firmware.
 
+### Run the prebuilt app
+
+[Download B251.exe v1.6.1](https://github.com/Blue-Crescent/B251-Auto-Refresh/raw/refs/heads/main/dist/B251.exe). Close the vendor utility and any older copy before launching. Switching starts automatically if one matching display and USB port are detected. To open without sending mode commands, run `.\B251.exe --manual` in PowerShell. Building from source is optional.
+
 ### Build and run
 
 Use 64-bit Windows with Windows PowerShell and the C# compiler included with .NET Framework 4.x. Download and extract the repository, then open PowerShell in the project folder.
@@ -122,17 +144,31 @@ The build runs offline tests for screen changes, pointer movement, idle timing a
 
 ### Quick start
 
-1. Connect video and USB data to the B251. Close the official Bigme utility.
-2. Choose English or 日本語 under **言語 / Language**. The app remembers your choice.
-3. Check the selected display. It may appear as **DS-DP**. Use the resolution and position to distinguish monitors.
-4. Click **Test detection**. Move the pointer across the selected display, then stop. The status should change from Video back to Image without sending USB commands.
-5. Click **Stop**, verify the B251 USB port and click **Start auto switching**. You can minimize the window. Stopping leaves the last mode active.
+1. Connect video and USB data to the B251. Close the official Bigme utility before opening the app.
+2. Switching starts automatically when the app detects one matching display (DS-DP) and one compatible USB port. Otherwise check the connections, select the display and port, and click **Start auto switching**.
+3. **Stop** leaves the last mode active. Restoring the window from the tray keeps switching stopped. Exiting and relaunching starts it again.
+4. For a test without mode commands at launch, run `.\B251.exe --manual` in PowerShell and click **Test detection**. Move the pointer on the target display and stop to see Video return to Image.
+5. Choose English or 日本語 under **言語 / Language**. The app remembers your choice.
 
 | Setting | Default | How to tune it |
 | --- | --- | --- |
 | Idle time | 800 ms | Increase it if brief pauses trigger too many switches. |
 | Changed pixels | 18 | Lower it to detect smaller changes in the 320 × 180 sample. Pointer movement is tracked separately. |
 | Anti-Shake | Off | Enable this Video mode option only on supported devices. |
+
+### System tray
+
+Minimize, close the window or press Alt+F4 to move the app to the system tray. Active switching continues. An idle app stays idle. Look for the turquoise monitor in the hidden icons menu if needed.
+
+- Hover over the icon to check the current status.
+- Double-click it or right-click and choose **Open** to restore the window.
+- Right-click and choose **Exit** to quit completely, including before rebuilding.
+
+### Power off on app exit (test build)
+
+Select DS-DP and enable **Turn off B251 on tray menu Exit**. This inherits the v1.5 power preference. Minimize or close the window, then right-click the tray icon and choose **Exit**. If a single matching display is selected, the app writes 0x04 to VCP 0xD6 once, even when automatic switching is stopped or in test mode.
+
+This build does not send the command on Windows shutdown or restart notifications. Attempts are logged to `%LOCALAPPDATA%\B251AutoRefresh\language.shutdown.log`. API success does not confirm physical power-off.
 
 **Limitations** — Sent means the PC wrote the command. The app does not verify that the monitor accepted it or redrew the entire static image. If the port is missing, reconnect with a USB data cable and restart the app. Restart after changing the display layout as well.
 

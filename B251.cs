@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO.Ports;
@@ -58,19 +58,119 @@ class B251 : Form {
    if(Math.Abs(a[i]-b[i])+Math.Abs(a[i+1]-b[i+1])+Math.Abs(a[i+2]-b[i+2])>=36 && --limit<=0)return true;
   return false;
  }
+
+ [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Point point,uint flags);
+ [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode,Pack=1)]
+ struct Physical {
+  public IntPtr handle;
+  [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] public string description;
+ }
+ [DllImport("dxva2.dll",SetLastError=true)] static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr h,out uint count);
+ [DllImport("dxva2.dll",SetLastError=true)] static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr h,uint count,[Out] Physical[] monitors);
+ [DllImport("dxva2.dll",SetLastError=true)] static extern bool DestroyPhysicalMonitor(IntPtr handle);
+ [DllImport("dxva2.dll",SetLastError=true)] static extern bool SetVCPFeature(IntPtr handle,byte code,uint value);
+ readonly CheckBox powerOff=new CheckBox();
+ readonly Label powerHint=new Label();
+ bool configured;
+ string displayResult;
+ Action sendPowerOff;
+ string PowerFile { get{return System.IO.Path.ChangeExtension(pref,"power");} }
+ bool WithDisplay(Func<IntPtr,bool> action){
+  displayResult="skipped: no unique DS-DP selected";
+  int index=screens.SelectedIndex;
+  if(index<0 || !IsTarget(monitors[index]) || Array.FindAll(Screen.AllScreens,IsTarget).Length!=1)return false;
+  Rectangle r=monitors[index].Bounds;
+  Point center=new Point(r.Left+r.Width/2,r.Top+r.Height/2);
+  displayResult="skipped: display layout changed";
+  if(Screen.FromPoint(center).DeviceName!=monitors[index].DeviceName)return false;
+  IntPtr h=MonitorFromPoint(center,0);
+  uint count;
+  if(h==IntPtr.Zero){displayResult="MonitorFromPoint failed";return false;}
+  if(!GetNumberOfPhysicalMonitorsFromHMONITOR(h,out count)){displayResult="GetNumber failed "+Marshal.GetLastWin32Error();return false;}
+  if(count!=1){displayResult="skipped: physical count="+count;return false;}
+  Physical[] physical=new Physical[1];
+  if(!GetPhysicalMonitorsFromHMONITOR(h,1,physical)){displayResult="GetPhysical failed "+Marshal.GetLastWin32Error();return false;}
+  try{return action(physical[0].handle);}
+  finally{DestroyPhysicalMonitor(physical[0].handle);}
+ }
+ void EnableExitPower(){
+  try{configured=System.IO.File.ReadAllText(PowerFile)=="on";}catch{configured=false;}
+  powerOff.Checked=configured;
+  sendPowerOff=PowerOffOnExit;
+  powerOff.CheckedChanged+=delegate{
+   if(configured==powerOff.Checked)return;
+   try{
+    System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(pref));
+    System.IO.File.WriteAllText(PowerFile,powerOff.Checked?"on":"off");
+    configured=powerOff.Checked;
+
+   }catch{
+    powerOff.Checked=configured;
+    MessageBox.Show(L("電源設定を保存できませんでした。","Could not save the power setting."));
+   }
+  };
+ }
+ void LogPower(string result){
+  try{
+   System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(pref));
+   System.IO.File.AppendAllText(System.IO.Path.ChangeExtension(pref,"shutdown.log"),
+    DateTime.Now.ToString("s")+" tray-exit D6=04 "+result+Environment.NewLine);
+  }catch{}
+ }
+ void PowerOffOnExit(){
+  LogPower("starting");
+  try{
+   WithDisplay(delegate(IntPtr h){
+    bool ok=SetVCPFeature(h,0xD6,0x04);
+    displayResult=ok?"SetVCPFeature succeeded":"SetVCPFeature failed error="+Marshal.GetLastWin32Error();
+    return ok;
+   });
+   LogPower(displayResult);
+  }catch(Exception ex){LogPower(ex.GetType().Name+" "+ex.Message);}
+ }
+ void QuitFromTray(){
+  if(quitting)return;
+  quitting=true;
+  tick.Stop();
+  if(configured && sendPowerOff!=null)sendPowerOff();
+  Close();
+ }
+ static bool UniquePair(int displays,int portsFound){
+  return displays==1 && portsFound==1;
+ }
+ void StartOnLaunch(bool live){
+  if(!start.Enabled||tick.Enabled)return;
+  int count=Array.FindAll(monitors,IsTarget).Length;
+  if(!UniquePair(count,ports.Items.Count)){
+   if(ports.Items.Count==0)
+    Status("待機中 / USB 接続を確認し、アプリを再起動してください。","Idle / Check the USB connection and restart the app.");
+   else
+    Status("待機中 / 対象画面とポートを確認して手動で開始してください。","Idle / Verify the display and port, then start manually.");
+   return;
+  }
+  screens.SelectedIndex=Array.FindIndex(monitors,IsTarget);
+  ports.SelectedIndex=0;
+  Begin(live);
+ }
  static int Decide(long idle,int wait,bool antiShake){return idle>=wait?2:(antiShake?131:3);}
  [STAThread] static int Main(string[] args){
   if(args.Length>0 && args[0]=="--test"){
    byte[] a=new byte[100],b=new byte[100];b[0]=50;b[4]=255;
-   return !TestPointer()||!Changed(a,b,2)||Changed(a,b,3)||Changed(a,a,1)||Decide(799,800,false)!=3||Decide(800,800,false)!=2||Decide(0,800,true)!=131||BitConverter.ToString(Packet(3))!="A0-B0-A2-02-03-A3"||BitConverter.ToString(Packet(2))!="A0-B0-A2-02-02-A2"||BitConverter.ToString(Packet(131))!="A0-B0-A2-02-83-23"?1:0;
+   return !UniquePair(1,1)||UniquePair(0,1)||UniquePair(2,1)||UniquePair(1,0)||UniquePair(1,2)||!TestPointer()||!Changed(a,b,2)||Changed(a,b,3)||Changed(a,a,1)||Decide(799,800,false)!=3||Decide(800,800,false)!=2||Decide(0,800,true)!=131||BitConverter.ToString(Packet(3))!="A0-B0-A2-02-03-A3"||BitConverter.ToString(Packet(2))!="A0-B0-A2-02-02-A2"||BitConverter.ToString(Packet(131))!="A0-B0-A2-02-83-23"?1:0;
   }
-  SetProcessDPIAware();Application.EnableVisualStyles();if(args.Length>0 && args[0]=="--probe"){using(B251 f=new B251()){f.language.SelectedIndex=1;
+  SetProcessDPIAware();Application.EnableVisualStyles();if(args.Length>0 && args[0]=="--tray-test")return TestTray();if(args.Length>0 && args[0]=="--probe"){using(B251 f=new B251()){f.language.SelectedIndex=1;
    if(f.start.Text!="Start auto switching"||!f.state.Text.StartsWith("Ready"))return 5;
    f.tick.Start();f.Status("判定のみ","Test only");f.language.SelectedIndex=0;
    if(f.start.Text!="停止"||f.state.Text!="判定のみ")return 6;
    f.language.SelectedIndex=1;if(f.start.Text!="Stop"||f.state.Text!="Test only")return 7;
    f.Stop();if(!f.state.Text.StartsWith("Stopped"))return 8;
-   foreach(Screen s in f.monitors){f.area=s.Bounds;f.SampleScreen();if(!Changed(f.cur,f.prev,20))return 2;}return f.ports.Items.Count!=1?3:f.screens.SelectedIndex<0?4:0;}}Application.Run(new B251());return 0;
+   f.StartOnLaunch(false);
+   if(!f.tick.Enabled||f.port!=null||f.mode!=3||f.start.Text!="Stop")return 20;
+   f.Stop();
+   if(!f.WithDisplay(delegate(IntPtr h){return h!=IntPtr.Zero;}))return 9;
+   byte[] blank=new byte[f.cur.Length];foreach(Screen s in f.monitors){f.area=s.Bounds;f.SampleScreen();if(!Changed(f.cur,blank,20))return 30+Array.IndexOf(f.monitors,s);}return f.ports.Items.Count!=1?3:f.screens.SelectedIndex<0?4:0;}}B251 app=new B251();app.EnableExitPower();
+  if(args.Length==0)app.Shown+=delegate{app.StartOnLaunch(true);};
+  Application.Run(app);return 0;
  }
  void Place(Control c,string s,int x,int y,int w,int h){
   c.Text=s;c.SetBounds(x,y,w,h);Controls.Add(c);
@@ -90,7 +190,91 @@ class B251 : Form {
   else if(ex is TimeoutException)Status("USB 通信がタイムアウトしました。","USB communication timed out.");
   else Status("USB 接続と画面設定を確認してください。 "+ex.GetType().Name,"Check the USB connection and display settings. "+ex.GetType().Name);
  }
+
+ readonly NotifyIcon tray=new NotifyIcon();
+ readonly ContextMenuStrip trayMenu=new ContextMenuStrip();
+ readonly ToolStripMenuItem openItem=new ToolStripMenuItem(),exitItem=new ToolStripMenuItem();
+ bool quitting;
+ [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
+ static Icon MonitorIcon(){
+  using(Bitmap image=new Bitmap(32,32))
+  using(Graphics g=Graphics.FromImage(image)){
+   g.FillRectangle(Brushes.White,1,3,30,22);
+   g.FillRectangle(Brushes.MidnightBlue,3,5,26,18);
+   g.FillRectangle(Brushes.Turquoise,6,8,20,12);
+   g.FillRectangle(Brushes.White,13,25,6,3);
+   g.FillRectangle(Brushes.White,8,28,16,2);
+   IntPtr h=image.GetHicon();
+   try{using(Icon temp=Icon.FromHandle(h))return (Icon)temp.Clone();}
+   finally{DestroyIcon(h);}
+  }
+ }
+ void TrayStatus(){
+  string label=state.Text.Replace("\r"," ").Replace("\n"," ");
+  tray.Text="B251 | "+label.Substring(0,Math.Min(label.Length,55));
+ }
+ void ToTray(){
+  if(quitting||IsDisposed)return;
+  TrayStatus();tray.Visible=true;Hide();
+ }
+ void RestoreWindow(){
+  Show();WindowState=FormWindowState.Normal;Activate();tray.Visible=false;
+ }
+ static bool ShouldHide(CloseReason reason,bool exiting){
+  return !exiting && reason==CloseReason.UserClosing;
+ }
+ void SetupTray(){
+  Icon=MonitorIcon();tray.Icon=Icon;
+  trayMenu.Items.Add(openItem);trayMenu.Items.Add(new ToolStripSeparator());trayMenu.Items.Add(exitItem);
+  tray.ContextMenuStrip=trayMenu;
+  openItem.Click+=delegate{RestoreWindow();};
+  exitItem.Click+=delegate{QuitFromTray();};
+  tray.MouseDoubleClick+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left)RestoreWindow();};
+  state.TextChanged+=delegate{if(tray.Visible)TrayStatus();};
+  Resize+=delegate{if(WindowState==FormWindowState.Minimized && Visible)ToTray();};
+  FormClosing+=delegate(object sender,FormClosingEventArgs e){
+   if(ShouldHide(e.CloseReason,quitting)){e.Cancel=true;ToTray();}
+  };
+  Disposed+=delegate{
+   SystemEvents.DisplaySettingsChanged-=DisplayChange;
+   tick.Stop();tick.Dispose();if(port!=null){try{port.Dispose();}catch{}port=null;}
+   tray.Visible=false;tray.Dispose();trayMenu.Dispose();bmp.Dispose();Icon.Dispose();
+  };
+ }
+ static int TestTray(){
+  if(ShouldHide(CloseReason.WindowsShutDown,false)||ShouldHide(CloseReason.ApplicationExitCall,false)
+   ||ShouldHide(CloseReason.UserClosing,true)||!ShouldHide(CloseReason.UserClosing,false))return 10;
+  using(B251 f=new B251()){
+   f.StartPosition=FormStartPosition.Manual;f.Location=new Point(-30000,-30000);f.Opacity=0;
+   int sends=0;
+   f.configured=true;f.sendPowerOff=delegate{sends++;};
+   f.Show();f.language.SelectedIndex=1;
+   if(f.openItem.Text!="Open"||f.exitItem.Text!="Exit")return 11;
+   f.tick.Interval=60000;f.tick.Start();
+   f.WindowState=FormWindowState.Minimized;Application.DoEvents();
+   if(f.Visible||!f.tray.Visible||!f.tick.Enabled)return 12;
+   f.openItem.PerformClick();
+   Application.DoEvents();if(!f.Visible)return 13;if(f.WindowState!=FormWindowState.Normal)return 17;if(f.tray.Visible)return 18;
+   f.language.SelectedIndex=0;
+   if(f.openItem.Text!="開く"||f.exitItem.Text!="終了")return 14;
+   f.Close();
+   if(f.Visible||!f.tray.Visible||!f.tick.Enabled||f.IsDisposed)return 15;
+   if(sends!=0)return 19;
+   f.exitItem.PerformClick();
+   if(!f.IsDisposed||sends!=1)return 16;
+   f.QuitFromTray();
+   if(sends!=1)return 22;
+  }
+  using(B251 f=new B251()){
+   int sends=0;f.sendPowerOff=delegate{sends++;};
+   f.exitItem.PerformClick();
+   return sends==0?0:23;
+  }
+ }
  void Translate(){
+  openItem.Text=L("開く","Open");exitItem.Text=L("終了","Exit");
+  powerOff.Text=L("トレイの「終了」で B251 をオフにする (DDC/CI)","Turn off B251 on tray menu Exit (DDC/CI)");
+  powerHint.Text=L("DS-DP 選択時のみ。最小化や × では電源を切りません。","DS-DP only. Minimize and × keep the monitor on.");
   displayLabel.Text=L("対象画面","Display");
   portLabel.Text=L("USB 制御ポート","USB port");
   idleLabel.Text=L("静止時間 (ms)","Idle time (ms)");
@@ -117,8 +301,8 @@ class B251 : Form {
   Translate();
  }
  B251(){
-  Text="B251   /   Auto Refresh  1.2"; Font=new Font("Yu Gothic UI",10);
-  AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(480,395);
+  Text="B251   /   Auto Refresh  1.6.1"; Font=new Font("Yu Gothic UI",10);
+  AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(500,462);
   FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
   Place(displayLabel,"",20,22,110,26);Place(screens,"",145,18,310,30);
   screens.DropDownStyle=ports.DropDownStyle=ComboBoxStyle.DropDownList;
@@ -145,12 +329,15 @@ class B251 : Form {
   Place(test,"判定テスト",20,220,132,44);Place(start,"自動切替を開始",165,220,290,44);
   Place(state,"待機中   /   純正ツールを終了してから開始してください",20,280,450,60);
   foreach(Control control in Controls)control.Top+=48;
+  Place(powerOff,"",20,state.Bottom+8,460,32);
+  Place(powerHint,"",20,powerOff.Bottom+4,460,46);
+  ClientSize=new Size(ClientSize.Width,powerHint.Bottom+8);
   SetupLanguage();
   test.Click+=delegate{Begin(false);};start.Click+=delegate{if(tick.Enabled)Stop();else Begin(true);};
   tick.Interval=15;tick.Tick+=delegate{try{Frame();}catch(Exception e){Report(e);}};
-  FormClosing+=delegate{Stop();bmp.Dispose();};
+  SetupTray();
   SystemEvents.DisplaySettingsChanged+=DisplayChange;
-  FormClosed+=delegate{SystemEvents.DisplaySettingsChanged-=DisplayChange;};
+
  }
  void DisplayChange(object s,EventArgs e){if(IsHandleCreated)BeginInvoke((Action)delegate{Stop();Status("画面構成が変わりました。アプリを再起動してください。","Display configuration changed. Restart the app.");start.Enabled=test.Enabled=false;});}
  void SampleScreen(){
@@ -193,7 +380,7 @@ class B251 : Form {
   mode=next;last=now;
   string current=(mode==2?"Image":mode==3?"Video":"Video + Anti-Shake");
   Status((port==null?"判定のみ   /   ":"送信済み   /   ")+current,(port==null?"Test only   /   ":"Sent   /   ")+current);
-  if(Bounds.IntersectsWith(area)&&WindowState!=FormWindowState.Minimized){
+  if(Visible&&Bounds.IntersectsWith(area)&&WindowState!=FormWindowState.Minimized){
    state.Update();SampleScreen();Buffer.BlockCopy(cur,0,prev,0,cur.Length);
   }
  }
