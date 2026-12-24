@@ -1,4 +1,4 @@
-# B251 Auto Refresh
+# Bigme B251 Auto Refresh
 
 [日本語](#日本語) · [English](#english) · v1.7 · Windows
 
