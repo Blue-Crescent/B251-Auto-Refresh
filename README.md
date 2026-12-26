@@ -1,6 +1,6 @@
 ﻿# B251 Auto Refresh
 
-[日本語](#日本語) · [English](#english) · v1.9.3 · Windows
+[日本語](#日本語) · [English](#english) · v1.9.4 · Windows
 
 [解析結果](#解析結果) · [Reverse engineering](#reverse-engineering)
 
@@ -12,7 +12,7 @@ Bigme B251 でスクロールやポインターの移動中は **Video**、画�
 
 ### 実行ファイルで起動
 
-[B251.exe v1.9.3 をダウンロード](https://github.com/Blue-Crescent/B251-Auto-Refresh/raw/refs/heads/main/dist/B251.exe)し、純正ツールと旧版を終了してから起動します。対象画面と USB ポートが各1つなら、起動時に自動切替を開始します。送信せずに開くには PowerShell で `.\B251.exe --manual` を実行してください。下記のビルドは任意です。
+[B251.exe v1.9.4 をダウンロード](https://github.com/Blue-Crescent/B251-Auto-Refresh/raw/refs/heads/main/dist/B251.exe)し、純正ツールと旧版を終了してから起動します。対象画面と USB ポートが各1つなら、起動時に自動切替を開始します。送信せずに開くには PowerShell で `.\B251.exe --manual` を実行してください。下記のビルドは任意です。
 
 ### ビルドと起動
 
@@ -33,7 +33,7 @@ Bigme B251 でスクロールやポインターの移動中は **Video**、画�
 4. 起動時に送信せずに試すには、PowerShell から `.\B251.exe --manual` で開き、「判定テスト」を押します。対象画面でポインターを動かして止め、Video から Image に戻ることを確認してください。
 5. 「言語 / Language」で日本語または English を選べます。選択は次回起動時に復元されます。
 
-**判定テストの範囲**　このウィンドウからは Image／Video の切替命令を送りません。電源ボタンとトレイ終了時の電源オフ設定は有効です。別のプロセスで自動切替が動いている場合は、トレイからその画面を開いて「停止」を押してからテストしてください。
+**判定テストの範囲**　このウィンドウからは Image／Video の切替命令を送りません。電源ボタンと Windows シャットダウンの検出は有効です。別のプロセスで自動切替が動いている場合は、トレイからその画面を開いて「停止」を押してからテストしてください。
 
 | 設定 | 初期値 | 調整方法 |
 | --- | --- | --- |
@@ -47,7 +47,7 @@ Bigme B251 でスクロールやポインターの移動中は **Video**、画�
 
 ### スタートメニューのシャットダウンで DPM オフ
 
-初期設定はオンです。通常画面の下部で変更でき、トレイ常駐中も動作します。Windows のスタート → 電源 →「シャットダウン」でマウスの左ボタンを押した時点で、選択中の B251 に DDC/CI の D6=04 を送信します。トレイ終了時の設定とは独立しています。
+初期設定はオンです。通常画面の下部で変更でき、トレイ常駐中も動作します。Windows のスタート → 電源 →「シャットダウン」でマウスの左ボタンを押した時点で、選択中の B251 に DDC/CI の D6=04 を送信します。
 
 マウスを合わせただけの場合、再起動、ロック、スリープ、更新を伴う操作、キーボード操作は対象外です。事前に項目を認識するため、素早いクリックを見逃すことがあります。Windows の処理は保留せず、消灯が暗転に間に合う保証はありません。押した後でクリックや終了を取り消しても自動復帰しません。ログの識別名は `shutdown-click` です。
 
@@ -61,28 +61,26 @@ Bigme B251 でスクロールやポインターの移動中は **Video**、画�
 
 ### 電源操作の引数
 
-次の引数は1回につき1つ指定します。ウィンドウを開かずに処理して終了します。自動切替の開始やトレイ終了時の追加送信はありません。
+次の引数は1回につき1つ指定します。ウィンドウを開かずに処理して終了します。自動切替は開始しません。
 
 | コマンド | 動作 |
 | --- | --- |
 | `.\B251.exe --power-on` | B251 に D6=01 を1回送信 |
 | `.\B251.exe --power-off` | B251 に D6=04 を1回送信 |
-| `.\B251.exe --enable-power-off-on-exit` | トレイ終了時の電源オフを有効にして保存 |
-| `.\B251.exe --disable-power-off-on-exit` | 同設定を無効にして保存 |
 
-下の2つは設定のみを変更します。起動中の v1.9.3 は約1秒でチェック状態を反映し、トレイ終了時にも再確認します。Windows 終了時の設定には影響しません。PowerShell で終了コードを取得する例です。
+PowerShell で終了コードを取得する例です。
 
 ```powershell
 (Start-Process .\B251.exe -ArgumentList '--power-on' -Wait -PassThru).ExitCode
 ```
 
-終了コードは 0 が送信または保存成功、1 が失敗、2 が引数エラーです。消灯中に DS-DP が検出できない場合は本体の電源ボタンを使ってください。
+終了コードは 0 が送信成功、1 が失敗、2 が引数エラーです。消灯中に DS-DP が検出できない場合は本体の電源ボタンを使ってください。
 
-### アプリ終了時の電源オフ（テスト版）
+### 手動の電源操作
 
-「B251 の電源を今すぐオンにする」（D6=01）または「B251 の電源を今すぐオフにする」（D6=04）を押すと、チェックの有無にかかわらず、選択した DS-DP に対応する電源命令を1回送ります。消灯中に DDC/CI 通信が切れると、電源オンには本体ボタンが必要です。アプリは終了しません。ログには manual と記録されます。
+「B251 の電源を今すぐオンにする」（D6=01）または「B251 の電源を今すぐオフにする」（D6=04）を押すと、選択した DS-DP に対応する電源命令を1回送ります。消灯中に DDC/CI 通信が切れると、電源オンには本体ボタンが必要です。アプリは終了しません。ログには manual と記録されます。
 
-DS-DP を選択して「トレイの『終了』で B251 をオフにする」をオンにします。v1.5 の電源設定を引き継ぎます。最小化または × で格納し、トレイアイコンを右クリックして「終了」を選ぶと、対応画面を一意に特定できた場合に限り DDC/CI で VCP 0xD6 に 0x04 を一度送ります。自動切替の停止中や判定テスト中も有効です。
+トレイの「終了」では電源命令を送信しません。旧版の終了時設定は無視します。
 
 クリックの検出漏れに備え、シャットダウン項目を指してから900 ms以内の終了通知でも未送信時に限り送信を試みます。通知単独では再起動と区別できず、この短時間に別経路で終了・再起動した場合も消灯する可能性があります。試行記録は `%LOCALAPPDATA%\B251AutoRefresh\language.shutdown.log` に追記します。API の成功は画面の消灯確認を意味しません。
 
@@ -166,7 +164,7 @@ An unofficial Windows utility for the Bigme B251. It requests **Video** mode whi
 
 ### Run the prebuilt app
 
-[Download B251.exe v1.9.3](https://github.com/Blue-Crescent/B251-Auto-Refresh/raw/refs/heads/main/dist/B251.exe). Close the vendor utility and any older copy before launching. Switching starts automatically if one matching display and USB port are detected. To open without sending mode commands, run `.\B251.exe --manual` in PowerShell. Building from source is optional.
+[Download B251.exe v1.9.4](https://github.com/Blue-Crescent/B251-Auto-Refresh/raw/refs/heads/main/dist/B251.exe). Close the vendor utility and any older copy before launching. Switching starts automatically if one matching display and USB port are detected. To open without sending mode commands, run `.\B251.exe --manual` in PowerShell. Building from source is optional.
 
 ### Build and run
 
@@ -187,7 +185,7 @@ The build runs offline tests for screen changes, pointer movement, idle timing a
 4. For a test without mode commands at launch, run `.\B251.exe --manual` in PowerShell and click **Test detection**. Move the pointer on the target display and stop to see Video return to Image.
 5. Choose English or 日本語 under **言語 / Language**. The app remembers your choice.
 
-**Test detection** suppresses Image and Video commands from this instance only. The power buttons and the power-off setting for tray Exit remain active. If another instance is switching modes, open it from the tray and click **Stop** before testing.
+**Test detection** suppresses Image and Video commands from this instance only. The power buttons and Windows shutdown detection remain active. If another instance is switching modes, open it from the tray and click **Stop** before testing.
 
 | Setting | Default | How to tune it |
 | --- | --- | --- |
@@ -201,7 +199,7 @@ Normal startup retries detection every two seconds while waiting for the display
 
 ### DPM off on Start menu shutdown
 
-Enabled by default. The checkbox at the bottom of the app is independent of the tray Exit setting and remains active in the tray. Pressing the left mouse button on the recognized **Shut down** item under Start → Power queues DDC/CI D6=04 for the selected B251.
+Enabled by default. The checkbox at the bottom of the app remains active in the tray. Pressing the left mouse button on the recognized **Shut down** item under Start → Power queues DDC/CI D6=04 for the selected B251.
 
 Hover, restart, lock, sleep, update options and keyboard actions do not trigger this feature. Very fast clicks can be missed. The app does not delay Windows shutdown, so the display may blank first. Canceling the click or shutdown does not wake the display. Look for `shutdown-click` in the power log.
 
@@ -215,28 +213,26 @@ Minimize, close the window or press Alt+F4 to move the app to the system tray. A
 
 ### Power command line
 
-Use one option per invocation. These commands exit without opening a window, starting auto switching or triggering an extra tray-exit command.
+Use one option per invocation. These commands exit without opening a window or starting auto switching.
 
 | Command | Action |
 | --- | --- |
 | `.\B251.exe --power-on` | Send D6=01 once |
 | `.\B251.exe --power-off` | Send D6=04 once |
-| `.\B251.exe --enable-power-off-on-exit` | Save the tray Exit checkbox as enabled |
-| `.\B251.exe --disable-power-off-on-exit` | Save the tray Exit checkbox as disabled |
 
-The last two commands only save the preference. A running v1.9.3 instance synchronizes it within about one second and checks it again on tray Exit. Windows shutdown behavior is unchanged. To wait for the exit code in PowerShell, use the following command.
+To wait for the exit code in PowerShell, use the following command.
 
 ```powershell
 (Start-Process .\B251.exe -ArgumentList '--power-on' -Wait -PassThru).ExitCode
 ```
 
-Exit codes are 0 for a successful API call or save, 1 for failure and 2 for invalid arguments. If DS-DP disappears while powered off, use the physical power button.
+Exit codes are 0 for a successful API call, 1 for failure and 2 for invalid arguments. If DS-DP disappears while powered off, use the physical power button.
 
-### Power off on app exit (test build)
+### Manual power controls
 
-**Turn on B251 now** (D6=01) and **Turn off B251 now** (D6=04) each send one power command to the selected DS-DP without closing the app, even when the checkbox is clear. The log records this as manual. If DDC/CI becomes unavailable while off, use the physical power button.
+**Turn on B251 now** (D6=01) and **Turn off B251 now** (D6=04) each send one power command to the selected DS-DP without closing the app. The log records this as manual. If DDC/CI becomes unavailable while off, use the physical power button.
 
-Select DS-DP and enable **Turn off B251 on tray menu Exit**. This inherits the v1.5 power preference. Minimize or close the window, then right-click the tray icon and choose **Exit**. If a single matching display is selected, the app writes 0x04 to VCP 0xD6 once, even when automatic switching is stopped or in test mode.
+Tray Exit sends no power command. Previous exit power preferences are ignored.
 
 As a fallback, a session shutdown request within 900 ms of pointing at Shut down can trigger an unsent command. Windows cannot distinguish a restart in that notification, so a restart by another route during this interval may also turn off the display. Attempts are logged to `%LOCALAPPDATA%\B251AutoRefresh\language.shutdown.log`. API success does not confirm physical power-off.
 

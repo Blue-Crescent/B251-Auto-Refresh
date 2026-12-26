@@ -69,9 +69,7 @@ class B251 : Form {
  [DllImport("dxva2.dll",SetLastError=true)] static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr h,uint count,[Out] Physical[] monitors);
  [DllImport("dxva2.dll",SetLastError=true)] static extern bool DestroyPhysicalMonitor(IntPtr handle);
  [DllImport("dxva2.dll",SetLastError=true)] static extern bool SetVCPFeature(IntPtr handle,byte code,uint value);
- readonly CheckBox powerOff=new CheckBox();
  readonly Label powerHint=new Label();
- bool configured;
  [ThreadStatic] static string displayResult;
  readonly Button powerNow=new Button();
  readonly Button powerOnNow=new Button();
@@ -99,12 +97,11 @@ class B251 : Form {
  }
  bool? manualResult;
  void UpdatePowerHint(){
-  if(!manualResult.HasValue)powerHint.Text=L("DS-DP のみ。ボタンは終了時設定に関係なく有効です。","DS-DP only. Both buttons work even if the box is unchecked.");
+  if(!manualResult.HasValue)powerHint.Text=L("電源操作は DS-DP のみ対応です。","Power controls require DS-DP.");
   else if(manualResult.Value && manualValue==PowerOn)powerHint.Text=L("電源オン命令を送信しました。","Power-on command sent.");
   else if(manualResult.Value)powerHint.Text=L("電源オフ命令を送信しました。","Power-off command sent.");
   else powerHint.Text=L("送信できません。DS-DP の選択と接続を確認してください。","Could not send. Check the DS-DP selection and connection.");
  }
- static string PowerFile { get{return System.IO.Path.ChangeExtension(pref,"power");} }
  bool WithDisplay(Func<IntPtr,bool> action){
   return WithDisplay(monitors,screens.SelectedIndex,action);
  }
@@ -125,57 +122,18 @@ class B251 : Form {
   try{return action(physical[0].handle);}
   finally{DestroyPhysicalMonitor(physical[0].handle);}
  }
- readonly Timer syncPower=new Timer();
- static void SavePowerSetting(bool enabled){
-  System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(PowerFile));
-  using(var file=new System.IO.FileStream(PowerFile,System.IO.FileMode.Create,System.IO.FileAccess.Write,System.IO.FileShare.None)){
-   byte[] bytes=System.Text.Encoding.ASCII.GetBytes(enabled?"on":"off");
-   file.Write(bytes,0,bytes.Length);
-  }
- }
- bool ReadPowerSetting(){
-  try{
-   string value=System.IO.File.ReadAllText(PowerFile).Trim();
-   if(value!="on" && value!="off")return false;
-   configured=value=="on";
-  }catch(System.IO.FileNotFoundException){configured=false;}
-   catch(System.IO.DirectoryNotFoundException){configured=false;}
-   catch{return false;}
-  powerOff.Checked=configured;
-  return true;
- }
- void EnableExitPower(){
-  ReadPowerSetting();
-  sendPower=SendPower;
-  powerOff.CheckedChanged+=delegate{
-   if(configured==powerOff.Checked)return;
-   try{SavePowerSetting(powerOff.Checked);configured=powerOff.Checked;}
-   catch{
-    powerOff.Checked=configured;
-    MessageBox.Show(L("電源設定を保存できませんでした。","Could not save the power setting."));
-   }
-  };
-  syncPower.Interval=1000;
-  syncPower.Tick+=delegate{ReadPowerSetting();};
-  syncPower.Start();
- }
- static int RunCommand(string arg,Func<string,uint,bool> power,Action<bool> save){
+ static int RunCommand(string arg,Func<string,uint,bool> power){
   switch(arg){
    case "--power-on":return power("cli",PowerOn)?0:1;
    case "--power-off":return power("cli",PowerOff)?0:1;
-   case "--enable-power-off-on-exit":save(true);return 0;
-   case "--disable-power-off-on-exit":save(false);return 0;
    default:return 2;
   }
  }
  static bool TestCommands(){
   string events="";
   Func<string,uint,bool> send=delegate(string src,uint value){events+=src+value;return value==1;};
-  Action<bool> save=delegate(bool value){events+=value?"Y":"N";};
-  return RunCommand("--power-on",send,save)==0 && RunCommand("--power-off",send,save)==1
-   && RunCommand("--enable-power-off-on-exit",send,save)==0
-   && RunCommand("--disable-power-off-on-exit",send,save)==0
-   && RunCommand("--bad",send,save)==2 && events=="cli1cli4YN";
+  return RunCommand("--power-on",send)==0 && RunCommand("--power-off",send)==1
+   && RunCommand("--bad",send)==2 && events=="cli1cli4";
  }
  static void LogPower(string source,uint value,string result){
   try{
@@ -202,8 +160,6 @@ class B251 : Form {
   if(quitting)return;
   quitting=true;
   tick.Stop();
-  if(syncPower.Enabled && !ReadPowerSetting())configured=false;
-  if(configured && sendPower!=null)sendPower("tray-exit",PowerOff);
   Close();
  }
  static bool UniquePair(int displays,int portsFound){
@@ -445,7 +401,7 @@ class B251 : Form {
    try{
     return RunCommand(args[0],delegate(string source,uint value){
      using(B251 f=new B251()){return f.SendPower(source,value);}
-    },SavePowerSetting);
+    });
    }catch{return 1;}
   }
   Application.EnableVisualStyles();if(args.Length>0 && args[0]=="--tray-test")return TestTray();if(args.Length>0 && args[0]=="--probe"){using(B251 f=new B251()){f.language.SelectedIndex=1;
@@ -465,7 +421,7 @@ class B251 : Form {
    f.wantLive=false;f.Stop();f.layoutDirty=true;f.Recheck(false);
    if(f.tick.Enabled||f.port!=null)return 41;
    if(!f.WithDisplay(delegate(IntPtr h){return h!=IntPtr.Zero;}))return 9;
-   byte[] blank=new byte[f.cur.Length];foreach(Screen s in f.monitors){f.area=s.Bounds;f.SampleScreen();if(!Changed(f.cur,blank,20))return 30+Array.IndexOf(f.monitors,s);}return f.ports.Items.Count!=1?3:f.screens.SelectedIndex<0?4:0;}}B251 app=new B251();app.EnableExitPower();
+   byte[] blank=new byte[f.cur.Length];foreach(Screen s in f.monitors){f.area=s.Bounds;f.SampleScreen();if(!Changed(f.cur,blank,20))return 30+Array.IndexOf(f.monitors,s);}return f.ports.Items.Count!=1?3:f.screens.SelectedIndex<0?4:0;}}B251 app=new B251();
   app.wantLive=args.Length==0;
   app.Shown+=delegate{app.StartWatcher();app.wakeAttempts=app.wantLive?16:0;app.StartupWake();app.reconnect.Interval=2000;app.reconnect.Tick+=delegate{app.StartupWake();app.Recheck();};app.reconnect.Start();app.Recheck();};
   Application.Run(app);return 0;
@@ -536,7 +492,7 @@ class B251 : Form {
   Disposed+=delegate{
    SystemEvents.DisplaySettingsChanged-=DisplayChange;
    if(watcher!=null)watcher.Dispose();
-   reconnect.Dispose();syncPower.Dispose();tick.Stop();tick.Dispose();if(port!=null){try{port.Dispose();}catch{}port=null;}
+   reconnect.Dispose();tick.Stop();tick.Dispose();if(port!=null){try{port.Dispose();}catch{}port=null;}
    tray.Visible=false;tray.Dispose();trayMenu.Dispose();bmp.Dispose();Icon.Dispose();
   };
  }
@@ -546,19 +502,15 @@ class B251 : Form {
   using(B251 f=new B251()){
    f.StartPosition=FormStartPosition.Manual;f.Location=new Point(-30000,-30000);f.Opacity=0;
    int sends=0;
-   f.configured=true;f.sendPower=delegate{sends++;return true;};
    f.Show();f.language.SelectedIndex=1;
    string presses="";
    f.sendPower=delegate(string src,uint v){if(src=="manual")presses+=v.ToString();else if(v==4)sends++;else sends=-100;return true;};
-   foreach(bool enabled in new bool[]{false,true}){
-    f.powerOff.Checked=f.configured=enabled;
     f.powerOnNow.PerformClick();
-    if(f.powerHint.Text!="Power-on command sent."||f.powerOff.Checked!=enabled)return 26;
+    if(f.powerHint.Text!="Power-on command sent.")return 26;
     f.powerNow.PerformClick();
     if(f.powerHint.Text!="Power-off command sent.")return 27;
-    if(!f.Visible||f.powerOff.Checked!=enabled||f.manualResult!=true)return 24;
-   }
-   if(presses!="1414"||sends!=0||f.powerOnNow.Top<f.powerOff.Bottom||f.powerNow.Top<f.powerOnNow.Bottom||f.powerHint.Top<f.powerNow.Bottom)return 25;
+    if(!f.Visible||f.manualResult!=true)return 24;
+   if(presses!="14"||sends!=0||f.powerOnNow.Top<f.state.Bottom||f.powerNow.Top<f.powerOnNow.Bottom||f.powerHint.Top<f.powerNow.Bottom)return 25;
    if(f.openItem.Text!="Open"||f.exitItem.Text!="Exit")return 11;
    f.tick.Interval=60000;f.tick.Start();
    f.WindowState=FormWindowState.Minimized;Application.DoEvents();
@@ -571,9 +523,9 @@ class B251 : Form {
    if(f.Visible||!f.tray.Visible||!f.tick.Enabled||f.IsDisposed)return 15;
    if(sends!=0)return 19;
    f.exitItem.PerformClick();
-   if(!f.IsDisposed||sends!=1)return 16;
+   if(!f.IsDisposed||sends!=0)return 16;
    f.QuitFromTray();
-   if(sends!=1)return 22;
+   if(sends!=0)return 22;
   }
   using(B251 f=new B251()){
    int sends=0;f.sendPower=delegate{sends++;return true;};
@@ -584,7 +536,6 @@ class B251 : Form {
  void Translate(){
   openItem.Text=L("開く","Open");exitItem.Text=L("終了","Exit");
   shutdownOff.Text=L("スタートの「シャットダウン」クリック時に DPM オフ","DPM off when clicking Shut down in Start");
-  powerOff.Text=L("トレイの「終了」で B251 をオフにする (DDC/CI)","Turn off B251 on tray menu Exit (DDC/CI)");
   powerOnNow.Text=L("B251 の電源を今すぐオンにする","Turn on B251 now");
   powerNow.Text=L("B251 の電源を今すぐオフにする","Turn off B251 now");
   UpdatePowerHint();
@@ -614,7 +565,8 @@ class B251 : Form {
   Translate();
  }
  B251(){
-  Text="B251   /   Auto Refresh  1.9.3"; Font=new Font("Yu Gothic UI",10);
+  sendPower=SendPower;
+  Text="B251   /   Auto Refresh  1.9.4"; Font=new Font("Yu Gothic UI",10);
   AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(500,462);
   FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
   Place(displayLabel,"",20,22,110,26);Place(screens,"",145,18,310,30);
@@ -630,8 +582,7 @@ class B251 : Form {
   Place(test,"判定テスト",20,220,132,44);Place(start,"自動切替を開始",165,220,290,44);
   Place(state,"待機中   /   純正ツールを終了してから開始してください",20,280,450,60);
   foreach(Control control in Controls)control.Top+=48;
-  Place(powerOff,"",20,state.Bottom+8,460,32);
-  Place(powerOnNow,"",20,powerOff.Bottom+4,460,38);
+  Place(powerOnNow,"",20,state.Bottom+8,460,38);
   Place(powerNow,"",20,powerOnNow.Bottom+4,460,38);
   Place(powerHint,"",20,powerNow.Bottom+6,460,44);
   screens.SelectedIndexChanged+=delegate{manualResult=null;UpdatePowerHint();};
