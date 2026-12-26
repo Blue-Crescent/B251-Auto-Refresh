@@ -72,13 +72,26 @@ class B251 : Form {
  readonly CheckBox powerOff=new CheckBox();
  readonly Label powerHint=new Label();
  bool configured;
- string displayResult;
+ [ThreadStatic] static string displayResult;
  readonly Button powerNow=new Button();
  readonly Button powerOnNow=new Button();
  const uint PowerOn=0x01,PowerOff=0x04;
  Func<string,uint,bool> sendPower;
  uint manualValue;
+ int wakeAttempts;
+ void StartupWake(){
+  if(wakeAttempts<=0||quitting)return;
+  wakeAttempts--;
+  try{
+   Screen[] current=Screen.AllScreens;
+   int index=Array.FindIndex(current,IsTarget);
+   if(index>=0 && SendPowerTo(current,index,"startup",PowerOn)){wakeAttempts=0;return;}
+   if(index<0 && wakeAttempts==15)LogPower("startup",PowerOn,"waiting for DS-DP");
+  }catch(Exception ex){LogPower("startup",PowerOn,ex.Message);}
+  if(wakeAttempts==0)LogPower("startup",PowerOn,"wake timed out");
+ }
  void ManualPower(uint value){
+  wakeAttempts=0;
   if(quitting||sendPower==null)return;
   powerOnNow.Enabled=powerNow.Enabled=false;
   try{manualValue=value;manualResult=sendPower("manual",value);UpdatePowerHint();}
@@ -93,8 +106,10 @@ class B251 : Form {
  }
  static string PowerFile { get{return System.IO.Path.ChangeExtension(pref,"power");} }
  bool WithDisplay(Func<IntPtr,bool> action){
+  return WithDisplay(monitors,screens.SelectedIndex,action);
+ }
+ static bool WithDisplay(Screen[] monitors,int index,Func<IntPtr,bool> action){
   displayResult="skipped: no unique DS-DP selected";
-  int index=screens.SelectedIndex;
   if(index<0 || !IsTarget(monitors[index]) || Array.FindAll(Screen.AllScreens,IsTarget).Length!=1)return false;
   Rectangle r=monitors[index].Bounds;
   Point center=new Point(r.Left+r.Width/2,r.Top+r.Height/2);
@@ -162,17 +177,20 @@ class B251 : Form {
    && RunCommand("--disable-power-off-on-exit",send,save)==0
    && RunCommand("--bad",send,save)==2 && events=="cli1cli4YN";
  }
- void LogPower(string source,uint value,string result){
+ static void LogPower(string source,uint value,string result){
   try{
    System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(pref));
    System.IO.File.AppendAllText(System.IO.Path.ChangeExtension(pref,"shutdown.log"),
-    DateTime.Now.ToString("s")+" "+source+" D6="+value.ToString("X2")+" "+result+Environment.NewLine);
+    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff")+" "+source+" D6="+value.ToString("X2")+" "+result+Environment.NewLine);
   }catch{}
  }
  bool SendPower(string source,uint value){
+  return SendPowerTo(monitors,screens.SelectedIndex,source,value);
+ }
+ static bool SendPowerTo(Screen[] targets,int selected,string source,uint value){
   LogPower(source,value,"starting");
   try{
-   bool sent=WithDisplay(delegate(IntPtr h){
+   bool sent=WithDisplay(targets,selected,delegate(IntPtr h){
     bool ok=SetVCPFeature(h,0xD6,value);
     displayResult=ok?"SetVCPFeature succeeded":"SetVCPFeature failed error="+Marshal.GetLastWin32Error();
     return ok;
@@ -195,8 +213,9 @@ class B251 : Form {
   if(!start.Enabled||tick.Enabled)return;
   int count=Array.FindAll(monitors,IsTarget).Length;
   if(!UniquePair(count,ports.Items.Count)){
-   if(ports.Items.Count==0)
-    Status("待機中 / USB 接続を確認し、アプリを再起動してください。","Idle / Check the USB connection and restart the app.");
+   if(count==0)Status("B251 の接続を待っています（2秒ごとに再検出）。","Waiting for B251. Checking every 2 seconds.");
+   else if(ports.Items.Count==0)
+    Status("USB 接続を待っています（2秒ごとに再検出）。","Waiting for USB. Checking every 2 seconds.");
    else
     Status("待機中 / 対象画面とポートを確認して手動で開始してください。","Idle / Verify the display and port, then start manually.");
    return;
@@ -206,11 +225,220 @@ class B251 : Form {
   Begin(live);
  }
  static int Decide(long idle,int wait,bool antiShake){return idle>=wait?2:(antiShake?131:3);}
+ readonly CheckBox shutdownOff=new CheckBox();
+ ShutdownWatcher watcher;
+ void StartWatcher(){
+  string file=System.IO.Path.ChangeExtension(pref,"shutdown-click");
+  try{shutdownOff.Checked=System.IO.File.ReadAllText(file).Trim()!="off";}catch{shutdownOff.Checked=true;}
+  watcher=new ShutdownWatcher(this);
+  watcher.Enabled=shutdownOff.Checked;LogPower("watcher",PowerOff,watcher.Enabled?"enabled":"disabled");
+  shutdownOff.CheckedChanged+=delegate{
+   watcher.Enabled=shutdownOff.Checked;LogPower("watcher",PowerOff,watcher.Enabled?"enabled":"disabled");
+   try{
+    System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file));
+    System.IO.File.WriteAllText(file,shutdownOff.Checked?"on":"off");
+   }catch{MessageBox.Show(L("設定を保存できませんでした。","Could not save the setting."));}
+  };
+ }
+ protected override void WndProc(ref Message m){
+  if(m.Msg==0x11 && watcher!=null && m.LParam==IntPtr.Zero)watcher.SessionEnding();
+  base.WndProc(ref m);
+ }
+ sealed class ShutdownWatcher : IDisposable {
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+  long lastHover=-5000;
+  bool inside,wasDown;
+  readonly Timer sample=new Timer();
+  void Sample(){
+   if(!enabled||done||current==null)return;
+   Point p;
+   bool over=GetPhysicalCursorPos(out p)&&bounds.Contains(p)&&PidAt(p)==targetPid;
+   bool down=(GetAsyncKeyState(1)&0x8000)!=0;
+   if(over){
+    lastHover=clock.ElapsedMilliseconds;
+    if(!inside)LogPower("watcher",PowerOff,"Shut down hover");
+    if(down&&!wasDown&&clock.ElapsedMilliseconds-seen<300)Dispatch("poll");
+   }else if(PidAt(p)==targetPid)lastHover=-5000;
+   inside=over;wasDown=down;
+  }
+  static bool Fallback(bool active,long age,long since){
+   return active&&age>=0&&age<900&&since>=3000;
+  }
+  public void SessionEnding(){
+   long now=clock.ElapsedMilliseconds;
+   if(Fallback(enabled&&!done,now-lastHover,now-lastClick))Dispatch("session-after-hover");
+   else if(enabled)LogPower("watcher",PowerOff,"session, hover age ms="+(now-lastHover));
+  }
+  void Dispatch(string reason){
+   long now=clock.ElapsedMilliseconds;
+   if(!enabled||done||now-lastClick<3000)return;
+   lastClick=now;owner.wakeAttempts=0;
+   Screen[] targets=owner.monitors;int index=owner.screens.SelectedIndex;
+   DateTime when=DateTime.Now;
+   var worker=new System.Threading.Thread(new System.Threading.ThreadStart(delegate{
+    LogPower("shutdown-click",PowerOff,reason+" "+when.ToString("HH:mm:ss.fff"));
+    SendPowerTo(targets,index,"shutdown-click",PowerOff);
+   }));
+   worker.Start();
+  }
+  readonly B251 owner;
+  volatile bool enabled;
+  public bool Enabled {
+   get{return enabled;}
+   set{enabled=value;if(!enabled){lastHover=-5000;ClearTarget();}}
+  }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w,out int pid);
+  [DllImport("user32.dll")] static extern bool GetPhysicalCursorPos(out Point p);
+  delegate IntPtr MouseProc(int code,IntPtr message,IntPtr data);
+  [DllImport("user32.dll",SetLastError=true)] static extern IntPtr SetWindowsHookEx(int id,MouseProc callback,IntPtr module,uint thread);
+  [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
+  [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h,int code,IntPtr msg,IntPtr data);
+  readonly MouseProc mouse;
+  readonly Timer expiry=new Timer();
+  readonly Stopwatch clock=Stopwatch.StartNew();
+  IntPtr hook;
+  volatile bool done;
+  volatile string current;
+  Rectangle bounds;
+  int targetPid;
+  long seen;
+
+  static readonly string[] ja={"シャットダウン","再起動","スリープ","更新してシャットダウン","更新して再起動","休止状態","ロック"};
+  static readonly string[] names={"Shut down","Restart","Sleep","Update and shut down","Update and restart","Hibernate","Lock"};
+  static string Normalize(string name){
+   return (name??"").Replace("&","").Replace(" ","").Replace("　","").Trim().ToLowerInvariant();
+  }
+  static string Classify(string name){
+   string n=Normalize(name);
+   n=System.Text.RegularExpressions.Regex.Replace(n,@"[（(][a-z][）)]$","");
+   n=n.Replace("アップデートして","更新して").Replace("更新プログラムをインストールして","更新して");
+   for(int i=0;i<ja.Length;i++){
+    if(n==ja[i]||n==Normalize(names[i]))return names[i];
+   }
+   return null;
+  }
+  public static bool Test(){
+   for(int i=0;i<ja.Length;i++)if(Classify(ja[i])!=names[i]||Classify(names[i])!=names[i])return false;
+   return CheckClicks() && Classify("ロック(&L)")=="Lock" && Classify("Lock")=="Lock" && Classify("Lock screen settings")==null && Classify("シャットダウン(&U)")=="Shut down" && Classify("シャット ダウン")=="Shut down" && Classify("Update and shut down")!="Shut down"
+    && Classify("Shutdown settings")==null && Classify("電源")==null && Classify(null)==null;
+  }
+  static int PidAt(Point p){
+   int pid;GetWindowThreadProcessId(WindowFromPoint(p),out pid);return pid;
+  }
+  static bool StartHost(int pid){
+   if(pid<=0)return false;
+   using(Process proc=Process.GetProcessById(pid))
+    return String.Equals(proc.ProcessName,"StartMenuExperienceHost",StringComparison.OrdinalIgnoreCase);
+  }
+  // Run cross-process UI Automation on an MTA worker. Inspect only Start menu elements.
+  static string MatchElement(System.Windows.Automation.AutomationElement el,Point p,int pid,out Rectangle box,bool menu=false){
+   box=Rectangle.Empty;
+   var c=el.Current;
+   if(c.ProcessId!=pid)return null;
+   var r=c.BoundingRectangle;
+   if(r.IsEmpty||(!menu&&!r.Contains(p.X,p.Y))||r.Height>180||!c.IsEnabled||c.IsOffscreen)return null;
+   string name=c.Name??"";
+   string action=Classify(name);
+   if(action==null && String.IsNullOrWhiteSpace(name))action=Classify(c.AutomationId);
+   if(action==null)return null;
+   box=Rectangle.FromLTRB((int)r.Left,(int)r.Top,(int)Math.Ceiling(r.Right),(int)Math.Ceiling(r.Bottom));
+   return action;
+  }
+  string Lookup(Point p,int pid,out Rectangle box){
+   box=Rectangle.Empty;
+   var root=System.Windows.Automation.AutomationElement.FromHandle(WindowFromPoint(p));
+   if(root!=null&&root.Current.ProcessId==pid){
+    var list=root.FindAll(System.Windows.Automation.TreeScope.Descendants,
+     new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty,System.Windows.Automation.ControlType.MenuItem));
+    foreach(System.Windows.Automation.AutomationElement child in list){
+     if(MatchElement(child,p,pid,out box,true)=="Shut down")return "Shut down";
+    }
+    if(list.Count>0)return null;
+   }
+   var el=System.Windows.Automation.AutomationElement.FromPoint(new System.Windows.Point(p.X,p.Y));
+   for(int depth=0;depth<7 && el!=null;depth++){
+    if(el.Current.ProcessId!=pid)break;
+    string action=MatchElement(el,p,pid,out box);
+    if(action!=null)return action;
+    el=System.Windows.Automation.TreeWalker.RawViewWalker.GetParent(el);
+   }
+   return null;
+  }
+  void Watch(){
+   int lastPid=0;bool isStart=false;long checkedAt=-1000;
+   while(!done){
+    if(!enabled){System.Threading.Thread.Sleep(200);continue;}
+    string action=null;Rectangle box=Rectangle.Empty;int pid=0;
+    try{
+     Point p;
+     if(GetPhysicalCursorPos(out p)){
+      pid=PidAt(p);
+      if(pid!=lastPid||clock.ElapsedMilliseconds-checkedAt>500){
+       isStart=StartHost(pid);lastPid=pid;checkedAt=clock.ElapsedMilliseconds;
+      }
+
+      if(isStart)action=Lookup(p,pid,out box);
+     }
+    }catch(Exception){isStart=false;lastPid=0;}
+    if(done)return;
+    try{if(isStart||current!=null)owner.Invoke((Action)delegate{Observe(action,box,pid);});}
+    catch(InvalidOperationException){return;}
+    System.Threading.Thread.Sleep(isStart?40:75);
+   }
+  }
+  void ClearTarget(){
+   current=null;inside=false;sample.Stop();
+   if(hook!=IntPtr.Zero){UnhookWindowsHookEx(hook);hook=IntPtr.Zero;}
+  }
+  void Observe(string action,Rectangle box,int pid){
+   if(done)return;
+   Point p;
+   if(action!=null&&action!="Shut down")lastHover=-5000;
+   if(!enabled||action!="Shut down"||!GetPhysicalCursorPos(out p)||PidAt(p)!=pid||PidAt(new Point(box.Left+box.Width/2,box.Top+box.Height/2))!=pid){ClearTarget();return;}
+   bounds=box;targetPid=pid;seen=clock.ElapsedMilliseconds;
+   if(action==current)return;
+   current=action;sample.Start();Sample();
+   if(hook==IntPtr.Zero)hook=SetWindowsHookEx(14,mouse,GetModuleHandle(null),0);
+   if(hook==IntPtr.Zero){LogPower("watcher",PowerOff,"hook unavailable "+Marshal.GetLastWin32Error());}
+   else LogPower("watcher",PowerOff,"Shut down armed");
+  }
+  long lastClick=-3000;
+  static bool Trigger(int message,bool match,long sinceLast){
+   return message==0x201&&match&&sinceLast>=2000;
+  }
+  static bool CheckClicks(){
+   return Fallback(true,586,4000)&&!Fallback(true,901,4000)&&!Fallback(false,200,4000)&&!Fallback(true,100,600)&&Trigger(0x201,true,2500)&&!Trigger(0x202,true,2500)
+    && !Trigger(0x201,false,2500)&&!Trigger(0x201,true,100);
+  }
+  IntPtr MouseEvent(int code,IntPtr msg,IntPtr data){
+   try{
+    int m=msg.ToInt32();
+    if(code>=0 && m==0x201){
+     Point p=new Point(Marshal.ReadInt32(data),Marshal.ReadInt32(data,4));
+     long now=clock.ElapsedMilliseconds;
+     bool match=!done&&enabled&&current=="Shut down"&&now-seen<250&&bounds.Contains(p)&&PidAt(p)==targetPid;
+     if(Trigger(m,match,now-lastClick))Dispatch("mouse-down");
+     else if(!match)lastHover=-5000;
+    }
+   }catch(Exception){}
+   return CallNextHookEx(IntPtr.Zero,code,msg,data);
+  }
+  public ShutdownWatcher(B251 app){
+   owner=app;mouse=MouseEvent;sample.Interval=15;sample.Tick+=delegate{Sample();};
+   expiry.Interval=150;expiry.Tick+=delegate{if(current!=null&&clock.ElapsedMilliseconds-seen>300)ClearTarget();};
+   expiry.Start();
+   var worker=new System.Threading.Thread(Watch);worker.SetApartmentState(System.Threading.ApartmentState.MTA);worker.IsBackground=true;worker.Start();
+  }
+  public void Dispose(){done=true;expiry.Dispose();ClearTarget();sample.Dispose();}
+ }
+
  [STAThread] static int Main(string[] args){
   if(args.Length>1)return 2;
   if(args.Length==1 && args[0]=="--test"){
    byte[] a=new byte[100],b=new byte[100];b[0]=50;b[4]=255;
-   return !TestCommands()||!UniquePair(1,1)||UniquePair(0,1)||UniquePair(2,1)||UniquePair(1,0)||UniquePair(1,2)||!TestPointer()||!Changed(a,b,2)||Changed(a,b,3)||Changed(a,a,1)||Decide(799,800,false)!=3||Decide(800,800,false)!=2||Decide(0,800,true)!=131||BitConverter.ToString(Packet(3))!="A0-B0-A2-02-03-A3"||BitConverter.ToString(Packet(2))!="A0-B0-A2-02-02-A2"||BitConverter.ToString(Packet(131))!="A0-B0-A2-02-83-23"?1:0;
+   return !ShutdownWatcher.Test()||!TestCommands()||!UniquePair(1,1)||UniquePair(0,1)||UniquePair(2,1)||UniquePair(1,0)||UniquePair(1,2)||!TestPointer()||!Changed(a,b,2)||Changed(a,b,3)||Changed(a,a,1)||Decide(799,800,false)!=3||Decide(800,800,false)!=2||Decide(0,800,true)!=131||BitConverter.ToString(Packet(3))!="A0-B0-A2-02-03-A3"||BitConverter.ToString(Packet(2))!="A0-B0-A2-02-02-A2"||BitConverter.ToString(Packet(131))!="A0-B0-A2-02-83-23"?1:0;
   }
   SetProcessDPIAware();
   if(args.Length==1 && args[0]!="--manual" && args[0]!="--tray-test" && args[0]!="--probe"){
@@ -226,12 +454,20 @@ class B251 : Form {
    if(f.start.Text!="停止"||f.state.Text!="判定のみ")return 6;
    f.language.SelectedIndex=1;if(f.start.Text!="Stop"||f.state.Text!="Test only")return 7;
    f.Stop();if(!f.state.Text.StartsWith("Stopped"))return 8;
-   f.StartOnLaunch(false);
+   f.ScanDevices();f.ScanDevices();f.Recheck();
+   if(f.tick.Enabled || f.port!=null)return 28;
+   f.wantLive=true;f.ports.Items.Clear();f.StartOnLaunch(false);
+   if(f.tick.Enabled)return 29;
+   f.Recheck(false);
    if(!f.tick.Enabled||f.port!=null||f.mode!=3||f.start.Text!="Stop")return 20;
-   f.Stop();
+   f.layoutDirty=true;f.Recheck(false);
+   if(!f.tick.Enabled||f.layoutDirty||f.port!=null)return 40;
+   f.wantLive=false;f.Stop();f.layoutDirty=true;f.Recheck(false);
+   if(f.tick.Enabled||f.port!=null)return 41;
    if(!f.WithDisplay(delegate(IntPtr h){return h!=IntPtr.Zero;}))return 9;
    byte[] blank=new byte[f.cur.Length];foreach(Screen s in f.monitors){f.area=s.Bounds;f.SampleScreen();if(!Changed(f.cur,blank,20))return 30+Array.IndexOf(f.monitors,s);}return f.ports.Items.Count!=1?3:f.screens.SelectedIndex<0?4:0;}}B251 app=new B251();app.EnableExitPower();
-  if(args.Length==0)app.Shown+=delegate{app.StartOnLaunch(true);};
+  app.wantLive=args.Length==0;
+  app.Shown+=delegate{app.StartWatcher();app.wakeAttempts=app.wantLive?16:0;app.StartupWake();app.reconnect.Interval=2000;app.reconnect.Tick+=delegate{app.StartupWake();app.Recheck();};app.reconnect.Start();app.Recheck();};
   Application.Run(app);return 0;
  }
  void Place(Control c,string s,int x,int y,int w,int h){
@@ -299,7 +535,8 @@ class B251 : Form {
   };
   Disposed+=delegate{
    SystemEvents.DisplaySettingsChanged-=DisplayChange;
-   syncPower.Dispose();tick.Stop();tick.Dispose();if(port!=null){try{port.Dispose();}catch{}port=null;}
+   if(watcher!=null)watcher.Dispose();
+   reconnect.Dispose();syncPower.Dispose();tick.Stop();tick.Dispose();if(port!=null){try{port.Dispose();}catch{}port=null;}
    tray.Visible=false;tray.Dispose();trayMenu.Dispose();bmp.Dispose();Icon.Dispose();
   };
  }
@@ -346,6 +583,7 @@ class B251 : Form {
  }
  void Translate(){
   openItem.Text=L("開く","Open");exitItem.Text=L("終了","Exit");
+  shutdownOff.Text=L("スタートの「シャットダウン」クリック時に DPM オフ","DPM off when clicking Shut down in Start");
   powerOff.Text=L("トレイの「終了」で B251 をオフにする (DDC/CI)","Turn off B251 on tray menu Exit (DDC/CI)");
   powerOnNow.Text=L("B251 の電源を今すぐオンにする","Turn on B251 now");
   powerNow.Text=L("B251 の電源を今すぐオフにする","Turn off B251 now");
@@ -376,25 +614,13 @@ class B251 : Form {
   Translate();
  }
  B251(){
-  Text="B251   /   Auto Refresh  1.7"; Font=new Font("Yu Gothic UI",10);
+  Text="B251   /   Auto Refresh  1.9.3"; Font=new Font("Yu Gothic UI",10);
   AutoScaleMode=AutoScaleMode.None;ClientSize=new Size(500,462);
   FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
   Place(displayLabel,"",20,22,110,26);Place(screens,"",145,18,310,30);
   screens.DropDownStyle=ports.DropDownStyle=ComboBoxStyle.DropDownList;
-  foreach(Screen s in monitors){
-   Rectangle r=s.Bounds;screens.Items.Add((IsTarget(s)?"DS-DP  ":"")+s.DeviceName+"    "+r.Width+" × "+r.Height+"    X="+r.X);
-  }
-  if(Array.FindAll(monitors,IsTarget).Length==1)screens.SelectedIndex=Array.FindIndex(monitors,IsTarget);if(monitors.Length==1)screens.SelectedIndex=0;
   Place(portLabel,"",20,62,120,26);Place(ports,"",145,58,310,30);
-  using(RegistryKey k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\USB\VID_0483&PID_5750&MI_01")){
-   if(k!=null)foreach(string id in k.GetSubKeyNames()){
-    using(RegistryKey p=k.OpenSubKey(id+@"\Device Parameters")){
-     if(p==null)continue;string name=p.GetValue("PortName") as string;
-     if(name!=null && Array.IndexOf(SerialPort.GetPortNames(),name)>=0&&!ports.Items.Contains(name))ports.Items.Add(name);
-    }
-   }
-  }
-  if(ports.Items.Count==1)ports.SelectedIndex=0;
+  ScanDevices();
   Place(idleLabel,"",20,102,120,26);Place(delay,"",145,98,85,28);
   delay.Maximum=5000;delay.Minimum=300;delay.Increment=100;delay.Value=800;
   Place(pointsLabel,"",240,102,125,26);Place(threshold,"",365,98,90,28);
@@ -411,15 +637,74 @@ class B251 : Form {
   screens.SelectedIndexChanged+=delegate{manualResult=null;UpdatePowerHint();};
   powerOnNow.Click+=delegate{ManualPower(PowerOn);};
   powerNow.Click+=delegate{ManualPower(PowerOff);};
-  ClientSize=new Size(ClientSize.Width,powerHint.Bottom+8);
+  Place(shutdownOff,"",20,powerHint.Bottom+2,460,36);
+  ClientSize=new Size(ClientSize.Width,shutdownOff.Bottom+12);
   SetupLanguage();
-  test.Click+=delegate{Begin(false);};start.Click+=delegate{if(tick.Enabled)Stop();else Begin(true);};
+  test.Click+=delegate{wakeAttempts=0;wantLive=false;Begin(false);};
+  start.Click+=delegate{
+   if(tick.Enabled){wakeAttempts=0;wantLive=false;Stop();}
+   else{wantLive=screens.SelectedIndex>=0&&IsTarget(monitors[screens.SelectedIndex]);Begin(true);}
+  };
   tick.Interval=15;tick.Tick+=delegate{try{Frame();}catch(Exception e){Report(e);}};
   SetupTray();
   SystemEvents.DisplaySettingsChanged+=DisplayChange;
 
  }
- void DisplayChange(object s,EventArgs e){if(IsHandleCreated)BeginInvoke((Action)delegate{Stop();Status("画面構成が変わりました。アプリを再起動してください。","Display configuration changed. Restart the app.");start.Enabled=test.Enabled=false;});}
+ readonly Timer reconnect=new Timer();
+ bool wantLive,layoutDirty;
+ static void ReplaceItems(ComboBox box,System.Collections.Generic.List<string> items,int preferred){
+  bool same=box.Items.Count==items.Count;
+  for(int i=0;same&&i<items.Count;i++)same=box.Items[i].ToString()==items[i];
+  if(same)return;
+  string old=box.SelectedItem as string;
+  box.BeginUpdate();
+  try{
+   box.Items.Clear();box.Items.AddRange(items.ToArray());
+   box.SelectedIndex=preferred>=0?preferred:items.IndexOf(old);
+  }finally{box.EndUpdate();}
+ }
+ void ScanDevices(){
+  monitors=Screen.AllScreens;
+  var names=new System.Collections.Generic.List<string>();
+  var labels=new System.Collections.Generic.List<string>();
+  foreach(Screen s in monitors){
+   Rectangle r=s.Bounds;labels.Add((IsTarget(s)?"DS-DP  ":"")+s.DeviceName+"    "+r.Width+" × "+r.Height+"    X="+r.X);
+  }
+
+  using(RegistryKey k=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\USB\VID_0483&PID_5750&MI_01")){
+   if(k!=null)foreach(string id in k.GetSubKeyNames()){
+    using(RegistryKey p=k.OpenSubKey(id+@"\Device Parameters")){
+     if(p==null)continue;string name=p.GetValue("PortName") as string;
+     if(name!=null && Array.IndexOf(SerialPort.GetPortNames(),name)>=0&&!names.Contains(name))names.Add(name);
+    }
+   }
+  }
+  int target=Array.FindAll(monitors,IsTarget).Length==1?Array.FindIndex(monitors,IsTarget):-1;
+  ReplaceItems(screens,labels,target);
+  ReplaceItems(ports,names,names.Count==1?0:-1);
+ }
+ void Recheck(bool live=true){
+  if(quitting||IsDisposed||screens.DroppedDown||ports.DroppedDown)return;
+  try{
+   if(tick.Enabled && !layoutDirty){
+    if(port==null)return;
+    if(port.IsOpen && Array.IndexOf(SerialPort.GetPortNames(),port.PortName)>=0
+       && (!wantLive || IsTarget(monitors[screens.SelectedIndex])))return;
+   }
+   if(tick.Enabled)Stop();
+   layoutDirty=false;ScanDevices();
+   if(wantLive)StartOnLaunch(live);
+  }catch(Exception ex){Report(ex);}
+ }
+ void DisplayChange(object s,EventArgs e){
+  if(!IsHandleCreated||IsDisposed)return;
+  try{BeginInvoke((Action)delegate{
+   if(IsDisposed||quitting)return;
+   layoutDirty=true;
+   if(tick.Enabled)Stop();
+   reconnect.Stop();reconnect.Start();
+  });}catch(InvalidOperationException){}
+ }
  void SampleScreen(){
   IntPtr src=GetDC(IntPtr.Zero);
   if(src==IntPtr.Zero)throw new ExternalException();
@@ -434,7 +719,7 @@ class B251 : Form {
  }
  void Begin(bool live){
   if(screens.SelectedIndex<0){Status("対象画面を選んでください","Select a display.");return;}
-  if(live&&ports.SelectedIndex<0){Status("B251 の USB 接続を確認してアプリを再起動してください","Check the B251 USB connection and restart the app.");return;}
+  if(live&&ports.SelectedIndex<0){Status("B251 の USB 接続を確認してください","Check the B251 USB connection.");return;}
   try{
    area=monitors[screens.SelectedIndex].Bounds;
    if(live){port=new SerialPort(ports.Text,115200);port.WriteTimeout=400;port.Open();}

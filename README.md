@@ -1,16 +1,18 @@
-# B251 Auto Refresh
+﻿# B251 Auto Refresh
 
-[日本語](#日本語) · [English](#english) · v1.7 · Windows
+[日本語](#日本語) · [English](#english) · v1.9.3 · Windows
 
 [解析結果](#解析結果) · [Reverse engineering](#reverse-engineering)
 
 ## 日本語
 
+通常起動時は DS-DP が1台だけなら USB を待たず DDC/CI で電源オン（D6=01）を送信します。未検出または送信失敗時は約2秒間隔で約30秒間再試行します。電源オフ時に Windows から消える機器は復帰できない場合があります。--manual では送信しません。
+
 Bigme B251 でスクロールやポインターの移動中は **Video**、画面が静止したら **Image** に自動で切り替える非公式の Windows アプリです。USB 経由でモード変更命令を送ります。ファームウェアの書き換えは行いません。
 
 ### 実行ファイルで起動
 
-[B251.exe v1.7 をダウンロード](https://github.com/Blue-Crescent/B251-Auto-Refresh/raw/refs/heads/main/dist/B251.exe)し、純正ツールと旧版を終了してから起動します。対象画面と USB ポートが各1つなら、起動時に自動切替を開始します。送信せずに開くには PowerShell で `.\B251.exe --manual` を実行してください。下記のビルドは任意です。
+[B251.exe v1.9.3 をダウンロード](https://github.com/Blue-Crescent/B251-Auto-Refresh/raw/refs/heads/main/dist/B251.exe)し、純正ツールと旧版を終了してから起動します。対象画面と USB ポートが各1つなら、起動時に自動切替を開始します。送信せずに開くには PowerShell で `.\B251.exe --manual` を実行してください。下記のビルドは任意です。
 
 ### ビルドと起動
 
@@ -39,6 +41,16 @@ Bigme B251 でスクロールやポインターの移動中は **Video**、画�
 | 変化点数 | 18 | 320 × 180 に縮小した画面で変化を数えます。小さな動きを拾うには値を下げます。ポインター移動は別に判定します。 |
 | Anti-Shake | オフ | 対応機でのみ Video の手ぶれ抑制オプションを使います。 |
 
+### 後から接続する場合
+
+通常起動時に B251 や USB が未接続なら、約2秒ごとに再検出します。画面構成の変更後も DS-DP と制御ポートが各1つになると自動切替を再開します。手動停止中や `--manual` 起動時には再検出だけを行います。
+
+### スタートメニューのシャットダウンで DPM オフ
+
+初期設定はオンです。通常画面の下部で変更でき、トレイ常駐中も動作します。Windows のスタート → 電源 →「シャットダウン」でマウスの左ボタンを押した時点で、選択中の B251 に DDC/CI の D6=04 を送信します。トレイ終了時の設定とは独立しています。
+
+マウスを合わせただけの場合、再起動、ロック、スリープ、更新を伴う操作、キーボード操作は対象外です。事前に項目を認識するため、素早いクリックを見逃すことがあります。Windows の処理は保留せず、消灯が暗転に間に合う保証はありません。押した後でクリックや終了を取り消しても自動復帰しません。ログの識別名は `shutdown-click` です。
+
 ### タスクトレイに常駐
 
 最小化、×、Alt+F4 でタスクトレイに格納します。実行中の自動切替は継続します。待機中は自動的に開始しません。水色のモニターアイコンが見当たらない場合は、タスクバーの「隠れているインジケーター」を開いてください。
@@ -58,7 +70,7 @@ Bigme B251 でスクロールやポインターの移動中は **Video**、画�
 | `.\B251.exe --enable-power-off-on-exit` | トレイ終了時の電源オフを有効にして保存 |
 | `.\B251.exe --disable-power-off-on-exit` | 同設定を無効にして保存 |
 
-下の2つは設定のみを変更します。起動中の v1.7 は約1秒でチェック状態を反映し、トレイ終了時にも再確認します。Windows 終了時の設定には影響しません。PowerShell で終了コードを取得する例です。
+下の2つは設定のみを変更します。起動中の v1.9.3 は約1秒でチェック状態を反映し、トレイ終了時にも再確認します。Windows 終了時の設定には影響しません。PowerShell で終了コードを取得する例です。
 
 ```powershell
 (Start-Process .\B251.exe -ArgumentList '--power-on' -Wait -PassThru).ExitCode
@@ -72,9 +84,9 @@ Bigme B251 でスクロールやポインターの移動中は **Video**、画�
 
 DS-DP を選択して「トレイの『終了』で B251 をオフにする」をオンにします。v1.5 の電源設定を引き継ぎます。最小化または × で格納し、トレイアイコンを右クリックして「終了」を選ぶと、対応画面を一意に特定できた場合に限り DDC/CI で VCP 0xD6 に 0x04 を一度送ります。自動切替の停止中や判定テスト中も有効です。
 
-この版では Windows の終了・再起動通知では送信しません。試行記録は `%LOCALAPPDATA%\B251AutoRefresh\language.shutdown.log` に追記します。API の成功は画面の消灯確認を意味しません。
+クリックの検出漏れに備え、シャットダウン項目を指してから900 ms以内の終了通知でも未送信時に限り送信を試みます。通知単独では再起動と区別できず、この短時間に別経路で終了・再起動した場合も消灯する可能性があります。試行記録は `%LOCALAPPDATA%\B251AutoRefresh\language.shutdown.log` に追記します。API の成功は画面の消灯確認を意味しません。
 
-**制限事項**　「送信済み」は PC 側での送信完了を示します。モニター側の応答や静止画の全面再描画は確認しません。USB ポートが表示されない場合は、データ通信対応のケーブルで接続し直し、アプリを再起動してください。画面構成を変更した場合も再起動が必要です。
+**制限事項**　「送信済み」は PC 側での送信完了を示します。モニター側の応答や静止画の全面再描画は確認しません。USB ポートが表示されない場合は、データ通信対応のケーブルで接続し直してください。
 
 画面のサンプルはメモリ内で比較し、保存・外部送信しません。言語設定は `%LOCALAPPDATA%\B251AutoRefresh\language.txt` に保存します。
 
@@ -148,11 +160,13 @@ S4 の本体更新キーと音声の `action:fullBrush` は、内部で `C0 E0 0
 
 ## English
 
+Normal startup sends DDC/CI Power On (D6=01) to a unique DS-DP without waiting for USB. Detection or transmission failures retry every two seconds for about 30 seconds. Displays that disappear from Windows when off may require manual wake. --manual skips startup power-on.
+
 An unofficial Windows utility for the Bigme B251. It requests **Video** mode while you scroll or move the pointer and **Image** mode when the display settles. It sends mode commands over USB without flashing firmware.
 
 ### Run the prebuilt app
 
-[Download B251.exe v1.7](https://github.com/Blue-Crescent/B251-Auto-Refresh/raw/refs/heads/main/dist/B251.exe). Close the vendor utility and any older copy before launching. Switching starts automatically if one matching display and USB port are detected. To open without sending mode commands, run `.\B251.exe --manual` in PowerShell. Building from source is optional.
+[Download B251.exe v1.9.3](https://github.com/Blue-Crescent/B251-Auto-Refresh/raw/refs/heads/main/dist/B251.exe). Close the vendor utility and any older copy before launching. Switching starts automatically if one matching display and USB port are detected. To open without sending mode commands, run `.\B251.exe --manual` in PowerShell. Building from source is optional.
 
 ### Build and run
 
@@ -181,6 +195,16 @@ The build runs offline tests for screen changes, pointer movement, idle timing a
 | Changed pixels | 18 | Lower it to detect smaller changes in the 320 × 180 sample. Pointer movement is tracked separately. |
 | Anti-Shake | Off | Enable this Video mode option only on supported devices. |
 
+### Connecting later
+
+Normal startup retries detection every two seconds while waiting for the display or USB port. After a layout change, switching resumes when a single DS-DP and control port are available. Manual stop and `--manual` keep switching off while discovery continues.
+
+### DPM off on Start menu shutdown
+
+Enabled by default. The checkbox at the bottom of the app is independent of the tray Exit setting and remains active in the tray. Pressing the left mouse button on the recognized **Shut down** item under Start → Power queues DDC/CI D6=04 for the selected B251.
+
+Hover, restart, lock, sleep, update options and keyboard actions do not trigger this feature. Very fast clicks can be missed. The app does not delay Windows shutdown, so the display may blank first. Canceling the click or shutdown does not wake the display. Look for `shutdown-click` in the power log.
+
 ### System tray
 
 Minimize, close the window or press Alt+F4 to move the app to the system tray. Active switching continues. An idle app stays idle. Look for the turquoise monitor in the hidden icons menu if needed.
@@ -200,7 +224,7 @@ Use one option per invocation. These commands exit without opening a window, sta
 | `.\B251.exe --enable-power-off-on-exit` | Save the tray Exit checkbox as enabled |
 | `.\B251.exe --disable-power-off-on-exit` | Save the tray Exit checkbox as disabled |
 
-The last two commands only save the preference. A running v1.7 instance synchronizes it within about one second and checks it again on tray Exit. Windows shutdown behavior is unchanged. To wait for the exit code in PowerShell, use the following command.
+The last two commands only save the preference. A running v1.9.3 instance synchronizes it within about one second and checks it again on tray Exit. Windows shutdown behavior is unchanged. To wait for the exit code in PowerShell, use the following command.
 
 ```powershell
 (Start-Process .\B251.exe -ArgumentList '--power-on' -Wait -PassThru).ExitCode
@@ -214,9 +238,9 @@ Exit codes are 0 for a successful API call or save, 1 for failure and 2 for inva
 
 Select DS-DP and enable **Turn off B251 on tray menu Exit**. This inherits the v1.5 power preference. Minimize or close the window, then right-click the tray icon and choose **Exit**. If a single matching display is selected, the app writes 0x04 to VCP 0xD6 once, even when automatic switching is stopped or in test mode.
 
-This build does not send the command on Windows shutdown or restart notifications. Attempts are logged to `%LOCALAPPDATA%\B251AutoRefresh\language.shutdown.log`. API success does not confirm physical power-off.
+As a fallback, a session shutdown request within 900 ms of pointing at Shut down can trigger an unsent command. Windows cannot distinguish a restart in that notification, so a restart by another route during this interval may also turn off the display. Attempts are logged to `%LOCALAPPDATA%\B251AutoRefresh\language.shutdown.log`. API success does not confirm physical power-off.
 
-**Limitations** — Sent means the PC wrote the command. The app does not verify that the monitor accepted it or redrew the entire static image. If the port is missing, reconnect with a USB data cable and restart the app. Restart after changing the display layout as well.
+**Limitations** — Sent means the PC wrote the command. The app does not verify that the monitor accepted it or redrew the entire static image. If the port is missing, reconnect with a USB data cable.
 
 Screen samples are compared in memory and never saved or uploaded. The language preference is stored in `%LOCALAPPDATA%\B251AutoRefresh\language.txt`.
 
